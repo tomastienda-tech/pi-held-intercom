@@ -16,15 +16,15 @@ async function withAgentDir<T>(agentDir: string, fn: () => T | Promise<T>): Prom
   }
 }
 
-test("getConfigPath uses the centralized intercom runtime directory", () => {
-  assert.equal(getConfigPath("/tmp/pi-agent/intercom"), join("/tmp/pi-agent", "intercom", "config.json"));
+test("getConfigPath uses the centralized held-intercom runtime directory", () => {
+  assert.equal(getConfigPath("/tmp/pi-agent/held-intercom"), join("/tmp/pi-agent", "held-intercom", "config.json"));
 });
 
 test("loadConfig reads config below PI_CODING_AGENT_DIR", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-intercom-config-"));
 
   try {
-    const intercomDir = join(root, "intercom");
+    const intercomDir = join(root, "held-intercom");
     mkdirSync(intercomDir, { recursive: true });
     writeFileSync(join(intercomDir, "config.json"), JSON.stringify({ status: "platform-test" }));
 
@@ -36,24 +36,26 @@ test("loadConfig reads config below PI_CODING_AGENT_DIR", async () => {
   }
 });
 
-test("loadConfig defaults inboundTrigger to current auto-trigger behavior", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-intercom-config-"));
+test("loadConfig defaults to a bounded receiver approval queue", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-held-intercom-config-"));
   try {
     await withAgentDir(root, () => {
-      assert.equal(loadConfig().inboundTrigger, "always");
+      assert.equal(loadConfig().approvalTimeoutMs, 120_000);
+      assert.equal(loadConfig().maxPendingApprovals, 100);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("loadConfig accepts inboundTrigger replies policy", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-intercom-config-"));
+test("loadConfig accepts receiver approval bounds", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-held-intercom-config-"));
   try {
-    mkdirSync(join(root, "intercom"), { recursive: true });
-    writeFileSync(join(root, "intercom", "config.json"), JSON.stringify({ inboundTrigger: "replies" }));
+    mkdirSync(join(root, "held-intercom"), { recursive: true });
+    writeFileSync(join(root, "held-intercom", "config.json"), JSON.stringify({ approvalTimeoutMs: 5_000, maxPendingApprovals: 8 }));
     await withAgentDir(root, () => {
-      assert.equal(loadConfig().inboundTrigger, "replies");
+      assert.equal(loadConfig().approvalTimeoutMs, 5_000);
+      assert.equal(loadConfig().maxPendingApprovals, 8);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -63,8 +65,8 @@ test("loadConfig accepts inboundTrigger replies policy", async () => {
 test("loadConfig accepts a restart-stable intercom id", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-intercom-config-"));
   try {
-    mkdirSync(join(root, "intercom"), { recursive: true });
-    writeFileSync(join(root, "intercom", "config.json"), JSON.stringify({ stableId: " pinned-worker " }));
+    mkdirSync(join(root, "held-intercom"), { recursive: true });
+    writeFileSync(join(root, "held-intercom", "config.json"), JSON.stringify({ stableId: " pinned-worker " }));
     await withAgentDir(root, () => {
       assert.equal(loadConfig().stableId, "pinned-worker");
     });
@@ -73,16 +75,16 @@ test("loadConfig accepts a restart-stable intercom id", async () => {
   }
 });
 
-test("loadConfig rejects invalid inboundTrigger values", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-intercom-config-"));
+test("loadConfig rejects invalid receiver approval bounds", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-held-intercom-config-"));
   try {
-    mkdirSync(join(root, "intercom"), { recursive: true });
-    writeFileSync(join(root, "intercom", "config.json"), JSON.stringify({ inboundTrigger: "prompt" }));
+    mkdirSync(join(root, "held-intercom"), { recursive: true });
+    writeFileSync(join(root, "held-intercom", "config.json"), JSON.stringify({ approvalTimeoutMs: 0 }));
 
     await withAgentDir(root, () => {
       assert.throws(
         () => loadConfig(),
-        /Failed to load intercom config.*"inboundTrigger" must be "always", "replies", or "never"/,
+        /Failed to load intercom config.*"approvalTimeoutMs" must be a positive integer/,
       );
     });
   } finally {

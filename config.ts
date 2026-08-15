@@ -3,21 +3,21 @@ import { join } from "path";
 import { getIntercomDirPath } from "./broker/paths.ts";
 
 const DEFAULT_ASK_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_APPROVAL_TIMEOUT_MS = 2 * 60 * 1000;
+const DEFAULT_MAX_PENDING_APPROVALS = 100;
 
 export function getAskTimeoutMs(): number {
-  const raw = process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
+  const raw = process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS;
   if (raw === undefined || raw.trim() === "") {
     return DEFAULT_ASK_TIMEOUT_MS;
   }
 
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error("PI_INTERCOM_ASK_TIMEOUT_MS must be a positive integer number of milliseconds");
+    throw new Error("PI_HELD_INTERCOM_ASK_TIMEOUT_MS must be a positive integer number of milliseconds");
   }
   return value;
 }
-
-export type InboundTriggerPolicy = "always" | "replies" | "never";
 
 export interface IntercomConfig {
   /** Broker command used to spawn the broker process (e.g. "npx" or "bun") */
@@ -29,8 +29,11 @@ export interface IntercomConfig {
   /** Require confirmation before non-reply sends from interactive sessions */
   confirmSend: boolean;
 
-  /** Controls whether inbound broker messages may automatically trigger a model turn */
-  inboundTrigger: InboundTriggerPolicy;
+  /** Time a receiver has to approve an inbound peer message before it expires */
+  approvalTimeoutMs: number;
+
+  /** Maximum inbound messages that may wait for approval in one session */
+  maxPendingApprovals: number;
 
   /** Optional custom status suffix shown after automatic lifecycle status */
   status?: string;
@@ -53,7 +56,8 @@ const defaults: IntercomConfig = {
   brokerCommand: "npx",
   brokerArgs: ["--no-install", "tsx"],
   confirmSend: false,
-  inboundTrigger: "always",
+  approvalTimeoutMs: DEFAULT_APPROVAL_TIMEOUT_MS,
+  maxPendingApprovals: DEFAULT_MAX_PENDING_APPROVALS,
   enabled: true,
   replyHint: true,
 };
@@ -113,15 +117,20 @@ export function loadConfig(): IntercomConfig {
       config.enabled = parsedConfig.enabled;
     }
 
-    if (Object.hasOwn(parsedConfig, "inboundTrigger")) {
-      if (
-        parsedConfig.inboundTrigger !== "always"
-        && parsedConfig.inboundTrigger !== "replies"
-        && parsedConfig.inboundTrigger !== "never"
-      ) {
-        throw new Error(`"inboundTrigger" must be "always", "replies", or "never"`);
+    if (Object.hasOwn(parsedConfig, "approvalTimeoutMs")) {
+      const approvalTimeoutMs = parsedConfig.approvalTimeoutMs;
+      if (typeof approvalTimeoutMs !== "number" || !Number.isSafeInteger(approvalTimeoutMs) || approvalTimeoutMs <= 0) {
+        throw new Error(`"approvalTimeoutMs" must be a positive integer`);
       }
-      config.inboundTrigger = parsedConfig.inboundTrigger;
+      config.approvalTimeoutMs = approvalTimeoutMs;
+    }
+
+    if (Object.hasOwn(parsedConfig, "maxPendingApprovals")) {
+      const maxPendingApprovals = parsedConfig.maxPendingApprovals;
+      if (typeof maxPendingApprovals !== "number" || !Number.isSafeInteger(maxPendingApprovals) || maxPendingApprovals <= 0) {
+        throw new Error(`"maxPendingApprovals" must be a positive integer`);
+      }
+      config.maxPendingApprovals = maxPendingApprovals;
     }
 
     if (Object.hasOwn(parsedConfig, "replyHint")) {

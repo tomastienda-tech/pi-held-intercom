@@ -1,7 +1,16 @@
 {
-  "name": "pi-intercom",
-  "version": "0.10.1",
+  "name": "pi-held-intercom",
+  "version": "0.1.0",
+  "description": "Receiver-approved cross-session messaging for Pi coding agent",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tomastienda-tech/pi-held-intercom.git"
+  },
+  "homepage": "https://github.com/tomastienda-tech/pi-held-intercom#readme",
+  "bugs": {
+    "url": "https://github.com/tomastienda-tech/pi-held-intercom/issues"
+  },
   "type": "module",
   "main": "index.ts",
   "files": [
@@ -13,15 +22,21 @@
     "format-context.ts",
     "project-agent.ts",
     "reply-tracker.ts",
+    "approval/**/*.ts",
     "broker/**/*.ts",
     "ui/**/*.ts",
     "skills/**/*"
   ],
   "scripts": {
-    "test": "tsx --test broker/client.test.ts broker/client-liveness.test.ts broker/extension.test.ts broker/framing.test.ts broker/paths.test.ts broker/runtime-claim.test.ts broker/spawn.test.ts config.test.ts cwd.test.ts format-context.test.ts project-agent.test.ts reply-tracker.test.ts intercom.integration.test.ts test/inline-message.test.ts test/overlay-width.test.ts"
+    "test": "tsx --test approval/approval-queue.test.ts approval/inbound-approval-gate.test.ts broker/client.test.ts broker/client-liveness.test.ts broker/extension.test.ts broker/framing.test.ts broker/paths.test.ts broker/runtime-claim.test.ts broker/spawn.test.ts config.test.ts cwd.test.ts format-context.test.ts project-agent.test.ts reply-tracker.test.ts intercom.integration.test.ts test/inline-message.test.ts test/overlay-width.test.ts",
+    "typecheck": "tsc"
   },
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi-coding-agent",
+    "cross-agent",
+    "messaging",
+    "approval"
   ],
   "pi": {
     "extensions": [
@@ -38,12 +53,14 @@
     "typebox": "*"
   },
   "dependencies": {
-    "tsx": "^4.20.0"
+    "tsx": "^4.23.12"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
+    "@earendil-works/pi-ai": "^0.84.2",
+    "@earendil-works/pi-coding-agent": "^0.84.2",
+    "@earendil-works/pi-tui": "^0.84.2",
+    "@types/node": "^24.10.13",
+    "typebox": "^1.3.14",
+    "typescript": "^7.0.2"
   }
 }

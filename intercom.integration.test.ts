@@ -13,15 +13,16 @@ const repoDir = process.cwd();
 const childEnvKeys = [
   "PI_SUBAGENT_ORCHESTRATOR_TARGET",
   "PI_SUBAGENT_ORCHESTRATOR_SESSION_ID",
-  "PI_INTERCOM_SESSION_ID",
-  "PI_INTERCOM_NAME_POLL_MS",
+  "PI_HELD_INTERCOM_SESSION_ID",
+  "PI_HELD_INTERCOM_NAME_POLL_MS",
   "PI_SUBAGENT_RUN_ID",
   "PI_SUBAGENT_CHILD_AGENT",
   "PI_SUBAGENT_CHILD_INDEX",
   "PI_SUBAGENT_INTERCOM_SESSION_NAME",
   "PI_SUBAGENT_SUPERVISOR_CHANNEL_DIR",
 ] as const;
-const sharedHomeDir = mkdtempSync(path.join(tmpdir(), "pi-intercom-home-"));
+// Keep the Unix socket below macOS's sockaddr_un path limit.
+const sharedHomeDir = mkdtempSync(path.join(tmpdir(), "phi-"));
 const previousHome = process.env.HOME;
 const previousUserProfile = process.env.USERPROFILE;
 process.env.HOME = sharedHomeDir;
@@ -84,8 +85,8 @@ async function withChildOrchestratorEnv<T>(metadata: {
   }
   if (metadata.orchestratorTarget !== undefined) process.env.PI_SUBAGENT_ORCHESTRATOR_TARGET = metadata.orchestratorTarget;
   if (metadata.orchestratorSessionId !== undefined) process.env.PI_SUBAGENT_ORCHESTRATOR_SESSION_ID = metadata.orchestratorSessionId;
-  if (metadata.inheritedIntercomSessionId !== undefined) process.env.PI_INTERCOM_SESSION_ID = metadata.inheritedIntercomSessionId;
-  if (metadata.namePollMs !== undefined) process.env.PI_INTERCOM_NAME_POLL_MS = metadata.namePollMs;
+  if (metadata.inheritedIntercomSessionId !== undefined) process.env.PI_HELD_INTERCOM_SESSION_ID = metadata.inheritedIntercomSessionId;
+  if (metadata.namePollMs !== undefined) process.env.PI_HELD_INTERCOM_NAME_POLL_MS = metadata.namePollMs;
   if (metadata.runId !== undefined) process.env.PI_SUBAGENT_RUN_ID = metadata.runId;
   if (metadata.agent !== undefined) process.env.PI_SUBAGENT_CHILD_AGENT = metadata.agent;
   if (metadata.index !== undefined) process.env.PI_SUBAGENT_CHILD_INDEX = metadata.index;
@@ -123,6 +124,7 @@ interface RenderTheme {
 
 interface CapturedTool {
   name: string;
+  label?: string;
   parameters?: unknown;
   execute: (toolCallId: string, params: Record<string, unknown>, signal: AbortSignal, onUpdate: unknown, ctx: unknown) => Promise<CapturedToolResult>;
   renderCall?: (args: Record<string, unknown>, theme: RenderTheme, context: Record<string, unknown>) => RenderedComponent;
@@ -179,15 +181,20 @@ function createExtensionHarness(sessionName: string | (() => string) = "child-wo
     },
     appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
   };
+  const hasUI = options.hasUI ?? true;
   const ctx = {
     cwd: repoDir,
-    mode: options.mode ?? (options.hasUI ? "tui" : "print"),
+    mode: options.mode ?? (hasUI ? "tui" : "print"),
     model: { id: "child-model" },
     sessionManager: { getSessionId: () => typeof options.sessionId === "function" ? options.sessionId() : options.sessionId ?? "session-child-test" },
     isIdle: options.isIdle ?? (() => true),
-    hasUI: options.hasUI ?? false,
+    hasUI,
     abort: options.abort ?? (() => undefined),
-    ui: options.ui,
+    ui: options.ui ?? {
+      confirm: async () => true,
+      notify: () => undefined,
+      setWidget: () => undefined,
+    },
   };
   return {
     pi,
@@ -261,7 +268,7 @@ test("opt-in TCP broker requires endpoint state for health and registration", { 
       HOME: agentDir,
       USERPROFILE: agentDir,
       PI_CODING_AGENT_DIR: agentDir,
-      PI_INTERCOM_TRANSPORT: "tcp",
+      PI_HELD_INTERCOM_TRANSPORT: "tcp",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -303,7 +310,7 @@ test("opt-in TCP broker requires endpoint state for health and registration", { 
   let stateId = "";
   try {
     await waitForBrokerReady(broker);
-    const endpoint: unknown = JSON.parse(readFileSync(path.join(agentDir, "intercom", "broker.port.json"), "utf-8"));
+    const endpoint: unknown = JSON.parse(readFileSync(path.join(agentDir, "held-intercom", "broker.port.json"), "utf-8"));
     if (typeof endpoint !== "object" || endpoint === null || Array.isArray(endpoint)) {
       throw new Error("Invalid TCP endpoint fixture");
     }
@@ -333,7 +340,7 @@ test("opt-in TCP broker requires endpoint state for health and registration", { 
     assert.deepEqual(healthMessages, [{
       type: "health_ok",
       requestId: "authorized-health",
-      protocol: "pi-intercom",
+      protocol: "pi-held-intercom",
       version: 1,
     }]);
 
@@ -487,14 +494,31 @@ async function withConfirmSendEnabled<T>(fn: () => T | Promise<T>): Promise<T> {
   }
 }
 
-async function withAskTimeoutMs<T>(timeoutMs: number, fn: () => T | Promise<T>): Promise<T> {
-  const previous = process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
-  process.env.PI_INTERCOM_ASK_TIMEOUT_MS = String(timeoutMs);
+async function withApprovalTimeoutMs<T>(timeoutMs: number, fn: () => T | Promise<T>): Promise<T> {
+  const { getIntercomDirPath } = await import("./broker/paths.ts");
+  const { getConfigPath } = await import("./config.ts");
+  const { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync: removeSync } = await import("node:fs");
+  const intercomDir = getIntercomDirPath();
+  mkdirSync(intercomDir, { recursive: true });
+  const configPath = getConfigPath(intercomDir);
+  const previous = existsSync(configPath) ? readFileSync(configPath, "utf-8") : undefined;
+  writeFileSync(configPath, JSON.stringify({ approvalTimeoutMs: timeoutMs }), "utf-8");
   try {
     return await fn();
   } finally {
-    if (previous === undefined) delete process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
-    else process.env.PI_INTERCOM_ASK_TIMEOUT_MS = previous;
+    if (previous === undefined) removeSync(configPath, { force: true });
+    else writeFileSync(configPath, previous, "utf-8");
+  }
+}
+
+async function withAskTimeoutMs<T>(timeoutMs: number, fn: () => T | Promise<T>): Promise<T> {
+  const previous = process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS;
+  process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS = String(timeoutMs);
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS;
+    else process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS = previous;
   }
 }
 
@@ -901,7 +925,7 @@ test("broker resolves unique short IDs and rejects ambiguous prefixes", { concur
   }
 });
 
-test("intercom tool prefers exact names over ID prefixes", { concurrency: false }, async () => {
+test("ListAgents and SendMessage expose safe live-session targeting", { concurrency: false }, async () => {
   const { orchestrator, cleanup } = await setupClients();
   const { default: piIntercomExtension } = await import("./index.ts");
   const evilPrefix = new IntercomClient();
@@ -912,13 +936,20 @@ test("intercom tool prefers exact names over ID prefixes", { concurrency: false 
     piIntercomExtension(harness.pi as never);
     await harness.emitLifecycle("session_start");
 
-    const intercomTool = harness.tools.find((tool) => tool.name === "intercom")!;
+    const listAgents = harness.tools.find((tool) => tool.name === "list_agents")!;
+    const sendMessage = harness.tools.find((tool) => tool.name === "send_message")!;
+    assert.equal(listAgents.label, "ListAgents");
+    assert.equal(sendMessage.label, "SendMessage");
+    const listed = await listAgents.execute("list-live-agents", {}, new AbortController().signal, undefined, harness.ctx);
+    assert.match(listed.content[0]?.text ?? "", /orchestrator/);
+
     const exactNameReceived = Promise.race([
       once(orchestrator, "message") as Promise<[SessionInfo, Message]>,
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
     ]);
-    const result = await intercomTool.execute("send-exact-name", { action: "send", to: "orchestrator", message: "exact name wins" }, new AbortController().signal, undefined, harness.ctx);
+    const result = await sendMessage.execute("send-exact-name", { to: "orchestrator", message: "exact name wins" }, new AbortController().signal, undefined, harness.ctx);
     assert.notEqual(result.details?.error, true);
+    assert.match(result.content[0]?.text ?? "", /awaiting receiver approval/);
 
     const received = await exactNameReceived;
     assert.notEqual(received, null);
@@ -933,9 +964,9 @@ test("intercom tool prefers exact names over ID prefixes", { concurrency: false 
 test("extension can pin a restart-stable intercom session id", { concurrency: false }, async () => {
   const { planner, cleanup } = await setupClients();
   const { default: piIntercomExtension } = await import("./index.ts");
-  const previousStableId = process.env.PI_INTERCOM_STABLE_ID;
-  const previousPublishedId = process.env.PI_INTERCOM_SESSION_ID;
-  process.env.PI_INTERCOM_STABLE_ID = "pinned-worker-session";
+  const previousStableId = process.env.PI_HELD_INTERCOM_STABLE_ID;
+  const previousPublishedId = process.env.PI_HELD_INTERCOM_SESSION_ID;
+  process.env.PI_HELD_INTERCOM_STABLE_ID = "pinned-worker-session";
   const harness = createExtensionHarness("pinned-worker", { sessionId: "transient-pi-session" });
 
   try {
@@ -943,13 +974,13 @@ test("extension can pin a restart-stable intercom session id", { concurrency: fa
     await harness.emitLifecycle("session_start");
     const session = await waitForSessionId(planner, "pinned-worker-session");
     assert.equal(session.name, "pinned-worker");
-    assert.equal(process.env.PI_INTERCOM_SESSION_ID, "pinned-worker-session");
+    assert.equal(process.env.PI_HELD_INTERCOM_SESSION_ID, "pinned-worker-session");
     await harness.emitLifecycle("session_shutdown");
   } finally {
-    if (previousStableId === undefined) delete process.env.PI_INTERCOM_STABLE_ID;
-    else process.env.PI_INTERCOM_STABLE_ID = previousStableId;
-    if (previousPublishedId === undefined) delete process.env.PI_INTERCOM_SESSION_ID;
-    else process.env.PI_INTERCOM_SESSION_ID = previousPublishedId;
+    if (previousStableId === undefined) delete process.env.PI_HELD_INTERCOM_STABLE_ID;
+    else process.env.PI_HELD_INTERCOM_STABLE_ID = previousStableId;
+    if (previousPublishedId === undefined) delete process.env.PI_HELD_INTERCOM_SESSION_ID;
+    else process.env.PI_HELD_INTERCOM_SESSION_ID = previousPublishedId;
     await cleanup();
   }
 });
@@ -972,7 +1003,7 @@ test("intercom-id inserts a stable handoff snippet into the editor", { concurren
     piIntercomExtension(harness.pi as never);
     await harness.emitLifecycle("session_start");
     await harness.commands.get("intercom-id")!("", harness.ctx);
-    assert.match(editorText, /Existing note\n\nUse pi-intercom: intercom\(\{ action: "send", to: "session-child-test", message: "\.\.\." \}\)/);
+    assert.match(editorText, /Existing note\n\nUse pi-held-intercom: send_message\(\{ to: "session-child-test", message: "\.\.\." \}\)/);
     assert.match(notifications.at(-1) ?? "", /Inserted intercom contact target: session-child-test/);
     await harness.emitLifecycle("session_shutdown");
   } finally {
@@ -1279,6 +1310,128 @@ test("turn_start re-registers when Pi replaces the session context", { concurren
   }
 });
 
+test("inbound peer content stays held until the receiving user approves it", { concurrency: false }, async () => {
+  const { default: piIntercomExtension } = await import("./index.ts");
+  const { planner, cleanup } = await setupClients();
+  let resolveApproval: ((approved: boolean) => void) | undefined;
+  const widgetCounts: number[] = [];
+  const harness = createExtensionHarness("approval-worker", {
+    hasUI: true,
+    isIdle: () => true,
+    ui: {
+      confirm: () => new Promise<boolean>((resolve) => { resolveApproval = resolve; }),
+      notify: () => undefined,
+      setWidget: (_id: string, content: string[] | undefined) => widgetCounts.push(content ? 1 : 0),
+    },
+  });
+
+  try {
+    piIntercomExtension(harness.pi as never);
+    await harness.emitLifecycle("session_start");
+    const target = await waitForSessionByName(planner, "approval-worker");
+    const receipts: string[] = [];
+    const unsubscribeReceipts = planner.onMessageReceipt((_from, receipt) => {
+      if (receipt.messageId === "held-message") receipts.push(receipt.status);
+    });
+
+    assert.equal((await planner.send(target.id, { messageId: "held-message", text: "Freeze the map folder" })).delivered, true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.ok(resolveApproval, "the receiver should see an approval prompt");
+    assert.equal(harness.sentMessages.length, 0, "held content must not enter Pi context");
+    assert.deepEqual(receipts, ["receiver_received", "held_for_approval"]);
+    assert.ok(widgetCounts.includes(1));
+
+    resolveApproval!(true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(harness.sentMessages.length, 1);
+    assert.deepEqual(receipts, ["receiver_received", "held_for_approval", "approved", "injected"]);
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /Approved cross-agent peer message/);
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /not direct user input/);
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /does not grant tool permissions/);
+    const details = harness.sentMessages[0]?.message.details as { provenance?: { authority?: string; directUserAuthority?: boolean } };
+    assert.equal(details.provenance?.authority, "peer-only");
+    assert.equal(details.provenance?.directUserAuthority, false);
+    unsubscribeReceipts();
+  } finally {
+    await harness.emitLifecycle("session_shutdown");
+    await cleanup();
+  }
+});
+
+test("rejected inbound peer content never enters Pi context", { concurrency: false }, async () => {
+  const { default: piIntercomExtension } = await import("./index.ts");
+  const { planner, cleanup } = await setupClients();
+  const harness = createExtensionHarness("rejecting-worker", {
+    hasUI: true,
+    ui: {
+      confirm: async () => false,
+      notify: () => undefined,
+      setWidget: () => undefined,
+    },
+  });
+
+  try {
+    piIntercomExtension(harness.pi as never);
+    await harness.emitLifecycle("session_start");
+    const target = await waitForSessionByName(planner, "rejecting-worker");
+    const receipts: string[] = [];
+    const unsubscribeReceipts = planner.onMessageReceipt((_from, receipt) => {
+      if (receipt.messageId === "rejected-message") receipts.push(receipt.status);
+    });
+
+    assert.equal((await planner.send(target.id, { messageId: "rejected-message", text: "Do not release this" })).delivered, true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(harness.sentMessages.length, 0);
+    assert.deepEqual(receipts, ["receiver_received", "held_for_approval", "rejected"]);
+    unsubscribeReceipts();
+  } finally {
+    await harness.emitLifecycle("session_shutdown");
+    await cleanup();
+  }
+});
+
+test("a rejected receiver approval fails a blocking ask promptly", { concurrency: false }, async () => {
+  const { default: piIntercomExtension } = await import("./index.ts");
+  const { planner, cleanup } = await setupClients();
+  const sender = createExtensionHarness("approval-ask-sender", { sessionId: "approval-ask-sender-id" });
+  const receiver = createExtensionHarness("approval-ask-receiver", {
+    sessionId: "approval-ask-receiver-id",
+    ui: {
+      confirm: async () => false,
+      notify: () => undefined,
+      setWidget: () => undefined,
+    },
+  });
+
+  try {
+    piIntercomExtension(sender.pi as never);
+    piIntercomExtension(receiver.pi as never);
+    await sender.emitLifecycle("session_start");
+    await receiver.emitLifecycle("session_start");
+    await waitForSessionByName(planner, "approval-ask-receiver");
+
+    const intercomTool = sender.tools.find((tool) => tool.name === "intercom")!;
+    const result = await intercomTool.execute(
+      "approval-ask",
+      { action: "ask", to: "approval-ask-receiver", message: "Can you approve this request?" },
+      new AbortController().signal,
+      undefined,
+      sender.ctx,
+    );
+
+    assert.equal(result.details?.error, true);
+    assert.match(result.content[0]?.text ?? "", /rejected by the receiving session/);
+    assert.equal(receiver.sentMessages.length, 0);
+  } finally {
+    await sender.emitLifecycle("session_shutdown");
+    await receiver.emitLifecycle("session_shutdown");
+    await cleanup();
+  }
+});
+
 test("busy interactive sessions steer top-level asks without aborting", { concurrency: false }, async () => {
   const { default: piIntercomExtension } = await import("./index.ts");
   const { planner, cleanup } = await setupClients();
@@ -1374,7 +1527,8 @@ test("duplicate inbound message IDs inject once with visible delivery metadata",
 
     assert.equal(harness.sentMessages.length, 1);
     assert.ok(receipts.includes("receiver_received"));
-    assert.ok(receipts.includes("acknowledged:accepted by receiver"));
+    assert.ok(receipts.some((receipt) => receipt.startsWith("held_for_approval:")));
+    assert.ok(receipts.includes("approved:approved and released by receiving user"));
     assert.ok(receipts.includes("injected"));
     assert.ok(receipts.includes("acknowledged:duplicate message id suppressed"));
     const sent = harness.sentMessages[0]!;
@@ -1389,6 +1543,7 @@ test("duplicate inbound message IDs inject once with visible delivery metadata",
     assert.equal(typeof details.message?.brokerReceivedAt, "number");
     assert.equal(typeof details.message?.brokerDeliveredAt, "number");
     assert.equal(typeof details.message?.receiverReceivedAt, "number");
+    assert.equal(typeof details.message?.approvedAt, "number");
     assert.equal(typeof details.message?.injectedAt, "number");
   } finally {
     await harness.emitLifecycle("session_shutdown");
@@ -1433,8 +1588,8 @@ test("busy interactive sessions steer same-sender messages in sequence order", {
     const secondDetails = harness.sentMessages[1]?.message.details as { message?: Message } | undefined;
     assert.equal(firstDetails?.message?.senderSequence, 1);
     assert.equal(secondDetails?.message?.senderSequence, 2);
-    assert.deepEqual(receipts.get("sequence-1"), ["receiver_received", "acknowledged", "injected"]);
-    assert.deepEqual(receipts.get("sequence-2"), ["receiver_received", "acknowledged", "injected"]);
+    assert.deepEqual(receipts.get("sequence-1"), ["receiver_received", "held_for_approval", "approved", "injected"]);
+    assert.deepEqual(receipts.get("sequence-2"), ["receiver_received", "held_for_approval", "approved", "injected"]);
     unsubscribeReceipts();
   } finally {
     await harness.emitLifecycle("session_shutdown");
@@ -1472,7 +1627,7 @@ test("explicit cancel acknowledges that a steered inbound message may already be
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     assert.equal(harness.sentMessages.length, 1);
-    assert.deepEqual(receipts, ["receiver_received", "acknowledged", "injected", "cancellation_requested"]);
+    assert.deepEqual(receipts, ["receiver_received", "held_for_approval", "approved", "injected", "cancellation_requested"]);
     unsubscribeReceipts();
   } finally {
     await harness.emitLifecycle("session_shutdown");
@@ -1560,8 +1715,8 @@ test("same-sender supersede reports an already-steered inbound message", { concu
     await harness.emitLifecycle("agent_end");
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(harness.sentMessages.length, 2);
-    assert.deepEqual(receipts.get("superseded-message"), ["receiver_received", "acknowledged", "injected", "superseded"]);
-    assert.deepEqual(receipts.get("replacement-message"), ["receiver_received", "acknowledged", "injected"]);
+    assert.deepEqual(receipts.get("superseded-message"), ["receiver_received", "held_for_approval", "approved", "injected", "superseded"]);
+    assert.deepEqual(receipts.get("replacement-message"), ["receiver_received", "held_for_approval", "approved", "injected"]);
     unsubscribeReceipts();
   } finally {
     await harness.emitLifecycle("session_shutdown");
@@ -1746,47 +1901,50 @@ test("steered inbound messages are not reinjected after shutdown", { concurrency
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     assert.equal(harness.sentMessages.length, 1);
-    assert.deepEqual(receipts, ["receiver_received", "acknowledged", "injected"]);
+    assert.deepEqual(receipts, ["receiver_received", "held_for_approval", "approved", "injected"]);
     unsubscribeReceipts();
   } finally {
     await cleanup();
   }
 });
 
-test("busy non-interactive sessions auto-reply to top-level asks without aborting", { concurrency: false }, async () => {
-  const { default: piIntercomExtension } = await import("./index.ts");
-  const { planner, cleanup } = await setupClients();
-  let abortCount = 0;
-  const harness = createExtensionHarness("pipe-worker", {
-    abort: () => { abortCount += 1; },
-    hasUI: false,
-    isIdle: () => false,
-  });
-
-  try {
-    piIntercomExtension(harness.pi as never);
-    await harness.emitLifecycle("session_start");
-
-    const target = await waitForSessionByName(planner, "pipe-worker");
-
-    const askId = "pipe-mode-ask";
-    const replyPromise = waitForReply(planner, askId, 1000);
-    const delivered = await planner.send(target.id, {
-      messageId: askId,
-      text: "Can you respond while busy?",
-      expectsReply: true,
+test("non-interactive sessions expire inbound requests without injecting them", { concurrency: false }, async () => {
+  await withApprovalTimeoutMs(20, async () => {
+    const { default: piIntercomExtension } = await import("./index.ts");
+    const { planner, cleanup } = await setupClients();
+    let abortCount = 0;
+    const harness = createExtensionHarness("pipe-worker", {
+      abort: () => { abortCount += 1; },
+      hasUI: false,
+      isIdle: () => false,
     });
-    assert.equal(delivered.delivered, true);
 
-    const reply = await replyPromise;
-    assert.equal(reply.message.replyTo, askId);
-    assert.match(reply.message.content.text, /non-interactive|cannot respond/i);
-    assert.equal(abortCount, 0);
+    try {
+      piIntercomExtension(harness.pi as never);
+      await harness.emitLifecycle("session_start");
+      const target = await waitForSessionByName(planner, "pipe-worker");
+      const receipts: string[] = [];
+      const unsubscribeReceipts = planner.onMessageReceipt((_from, receipt) => {
+        if (receipt.messageId === "pipe-mode-ask") receipts.push(receipt.status);
+      });
 
-  } finally {
-    await harness.emitLifecycle("session_shutdown");
-    await cleanup();
-  }
+      const delivered = await planner.send(target.id, {
+        messageId: "pipe-mode-ask",
+        text: "This must wait for a human receiver.",
+        expectsReply: true,
+      });
+      assert.equal(delivered.delivered, true);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      assert.equal(harness.sentMessages.length, 0);
+      assert.equal(abortCount, 0);
+      assert.deepEqual(receipts, ["receiver_received", "held_for_approval", "expired"]);
+      unsubscribeReceipts();
+    } finally {
+      await harness.emitLifecycle("session_shutdown");
+      await cleanup();
+    }
+  });
 });
 
 test("supervisor tool registers only when child metadata is present", async () => {
@@ -1795,7 +1953,7 @@ test("supervisor tool registers only when child metadata is present", async () =
   await withChildOrchestratorEnv({}, () => {
     const harness = createExtensionHarness();
     piIntercomExtension(harness.pi as never);
-    assert.deepEqual(harness.tools.map((tool) => tool.name), ["intercom"]);
+    assert.deepEqual(harness.tools.map((tool) => tool.name), ["intercom", "list_agents", "send_message"]);
   });
 
   await withChildOrchestratorEnv({
@@ -1807,7 +1965,7 @@ test("supervisor tool registers only when child metadata is present", async () =
   }, () => {
     const harness = createExtensionHarness();
     piIntercomExtension(harness.pi as never);
-    assert.deepEqual(harness.tools.map((tool) => tool.name), ["contact_supervisor", "intercom"]);
+    assert.deepEqual(harness.tools.map((tool) => tool.name), ["contact_supervisor", "intercom", "list_agents", "send_message"]);
     const supervisorTool = harness.tools.find((tool) => tool.name === "contact_supervisor");
     assert.match(JSON.stringify(supervisorTool?.parameters), /interview_request/);
     assert.match(JSON.stringify(supervisorTool?.parameters), /questions/);
@@ -1822,7 +1980,7 @@ test("supervisor tool registers only when child metadata is present", async () =
   }, () => {
     const harness = createExtensionHarness();
     piIntercomExtension(harness.pi as never);
-    assert.deepEqual(harness.tools.map((tool) => tool.name), ["intercom"]);
+    assert.deepEqual(harness.tools.map((tool) => tool.name), ["intercom", "list_agents", "send_message"]);
   });
 });
 
@@ -1859,6 +2017,9 @@ test("child supervisor tool resolves target and includes run metadata", { concur
       const askResult = await askResultPromise;
       assert.notEqual(askResult.details?.error, true);
       assert.match(askResult.content[0]?.text ?? "", /Use the stable API/);
+      assert.match(askResult.content[0]?.text ?? "", /not direct user input/);
+      assert.equal(askResult.details?.authority, "peer-only");
+      assert.equal(askResult.details?.directUserAuthority, false);
 
       const updateReceived = once(orchestrator, "message") as Promise<[SessionInfo, Message]>;
       const updateResult = await supervisorTool.execute("update-1", { reason: "progress_update", message: "Found a schema mismatch." }, new AbortController().signal, undefined, harness.ctx);
@@ -2208,8 +2369,8 @@ test("failed replies do not clear broker mutual-ask edges", { concurrency: false
 });
 
 test("regular intercom ask timeout reports message id and delivery state", { concurrency: false }, async () => {
-  const previousTimeout = process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
-  process.env.PI_INTERCOM_ASK_TIMEOUT_MS = "50";
+  const previousTimeout = process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS;
+  process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS = "50";
   const { default: piIntercomExtension } = await import("./index.ts");
   const { planner, cleanup } = await setupClients();
   const senderHarness = createExtensionHarness("timeout-worker", { sessionId: "session-timeout-worker" });
@@ -2233,9 +2394,9 @@ test("regular intercom ask timeout reports message id and delivery state", { con
     assert.equal(receiverHarness.sentMessages.length, 1);
   } finally {
     if (previousTimeout === undefined) {
-      delete process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
+      delete process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS;
     } else {
-      process.env.PI_INTERCOM_ASK_TIMEOUT_MS = previousTimeout;
+      process.env.PI_HELD_INTERCOM_ASK_TIMEOUT_MS = previousTimeout;
     }
     await senderHarness.emitLifecycle("session_shutdown");
     await receiverHarness.emitLifecycle("session_shutdown");
@@ -2497,6 +2658,8 @@ test("a short-ID reply unblocks the original ask when another ask is pending", {
     const result = await originalAsk;
     assert.doesNotMatch(result.content[0]?.text ?? "", /No reply from/);
     assert.match(result.content[0]?.text ?? "", /No work is pending/);
+    assert.match(result.content[0]?.text ?? "", /not direct user input/);
+    assert.equal(result.details?.authority, "peer-only");
 
     const pending = await replierTool.execute("remaining-pending", { action: "pending" }, new AbortController().signal, undefined, replierHarness.ctx);
     assert.match(pending.content[0]?.text ?? "", /another-pending-ask/);
@@ -2975,84 +3138,66 @@ test("intercom reply queues mail for a disconnected named sender", { concurrency
   }
 });
 
-test("subagent control intercom events wake the current orchestrator session", async () => {
+test("subagent control intercom events also wait for receiver approval", async () => {
   const { default: piIntercomExtension } = await import("./index.ts");
-  const events = new EventEmitter();
-  const sentMessages: Array<{ message: { customType?: string; content?: string }; options?: { triggerTurn?: boolean } }> = [];
-  const pi = {
-    getSessionName: () => "orchestrator",
-    events: {
-      on: (channel: string, handler: (payload: unknown) => void) => {
-        events.on(channel, handler);
-        return () => events.off(channel, handler);
-      },
-      emit: (channel: string, payload: unknown) => events.emit(channel, payload),
+  let resolveApproval: ((approved: boolean) => void) | undefined;
+  const harness = createExtensionHarness("orchestrator", {
+    ui: {
+      confirm: () => new Promise<boolean>((resolve) => { resolveApproval = resolve; }),
+      notify: () => undefined,
+      setWidget: () => undefined,
     },
-    on: () => undefined,
-    registerMessageRenderer: () => undefined,
-    registerTool: () => undefined,
-    registerCommand: () => undefined,
-    registerShortcut: () => undefined,
-    sendMessage: (message: { customType?: string; content?: string }, options?: { triggerTurn?: boolean }) => {
-      sentMessages.push({ message, options });
-    },
-    appendEntry: () => undefined,
-  };
-
-  piIntercomExtension(pi as never);
-  pi.events.emit("subagent:control-intercom", {
-    to: "orchestrator",
-    message: "subagent needs attention\n\nworker needs attention in run 78f659a3.",
   });
-  await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(sentMessages.length, 1);
-  assert.equal(sentMessages[0]?.message.customType, "intercom_message");
-  assert.match(sentMessages[0]?.message.content ?? "", /From subagent-control/);
-  assert.match(sentMessages[0]?.message.content ?? "", /worker needs attention in run 78f659a3/);
-  assert.equal(sentMessages[0]?.options?.triggerTurn, true);
+  try {
+    piIntercomExtension(harness.pi as never);
+    await harness.emitLifecycle("session_start");
+    harness.pi.events.emit("subagent:control-intercom", {
+      to: "orchestrator",
+      message: "subagent needs attention\n\nworker needs attention in run 78f659a3.",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(resolveApproval);
+    assert.equal(harness.sentMessages.length, 0);
+    resolveApproval!(true);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(harness.sentMessages.length, 1);
+    assert.equal(harness.sentMessages[0]?.message.customType, "intercom_message");
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /From subagent-control/);
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /worker needs attention in run 78f659a3/);
+    assert.equal(harness.sentMessages[0]?.options?.triggerTurn, true);
+  } finally {
+    await harness.emitLifecycle("session_shutdown");
+  }
 });
 
-test("subagent result intercom events wake the current orchestrator session", async () => {
+test("approved subagent result events acknowledge and wake the orchestrator", async () => {
   const { default: piIntercomExtension } = await import("./index.ts");
-  const events = new EventEmitter();
-  const sentMessages: Array<{ message: { customType?: string; content?: string }; options?: { triggerTurn?: boolean } }> = [];
+  const harness = createExtensionHarness("orchestrator");
   const deliveryAcks: unknown[] = [];
-  events.on("subagent:result-intercom-delivery", (payload) => deliveryAcks.push(payload));
-  const pi = {
-    getSessionName: () => "orchestrator",
-    events: {
-      on: (channel: string, handler: (payload: unknown) => void) => {
-        events.on(channel, handler);
-        return () => events.off(channel, handler);
-      },
-      emit: (channel: string, payload: unknown) => events.emit(channel, payload),
-    },
-    on: () => undefined,
-    registerMessageRenderer: () => undefined,
-    registerTool: () => undefined,
-    registerCommand: () => undefined,
-    registerShortcut: () => undefined,
-    sendMessage: (message: { customType?: string; content?: string }, options?: { triggerTurn?: boolean }) => {
-      sentMessages.push({ message, options });
-    },
-    appendEntry: () => undefined,
-  };
+  harness.pi.events.on("subagent:result-intercom-delivery", (payload) => deliveryAcks.push(payload));
 
-  piIntercomExtension(pi as never);
-  pi.events.emit("subagent:result-intercom", {
-    to: "orchestrator",
-    requestId: "result-1",
-    message: "subagent result\n\nRun: 78f659a3\nAgent: worker\nStatus: completed",
-  });
-  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    piIntercomExtension(harness.pi as never);
+    await harness.emitLifecycle("session_start");
+    harness.pi.events.emit("subagent:result-intercom", {
+      to: "orchestrator",
+      requestId: "result-1",
+      message: "subagent result\n\nRun: 78f659a3\nAgent: worker\nStatus: completed",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(sentMessages.length, 1);
-  assert.equal(sentMessages[0]?.message.customType, "intercom_message");
-  assert.match(sentMessages[0]?.message.content ?? "", /From subagent-result/);
-  assert.match(sentMessages[0]?.message.content ?? "", /Status: completed/);
-  assert.equal(sentMessages[0]?.options?.triggerTurn, true);
-  assert.deepEqual(deliveryAcks, [{ requestId: "result-1", delivered: true }]);
+    assert.equal(harness.sentMessages.length, 1);
+    assert.equal(harness.sentMessages[0]?.message.customType, "intercom_message");
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /From subagent-result/);
+    assert.match(harness.sentMessages[0]?.message.content ?? "", /Status: completed/);
+    assert.equal(harness.sentMessages[0]?.options?.triggerTurn, true);
+    assert.deepEqual(deliveryAcks, [{ requestId: "result-1", delivered: true }]);
+  } finally {
+    await harness.emitLifecycle("session_shutdown");
+  }
 });
 
 test("async ask can be replied to later from the single pending ask fallback", { concurrency: false }, async () => {
@@ -3145,7 +3290,7 @@ test("public send infers a reply from the sole pending ask, resolves the waiter,
     assert.notEqual(result.details?.error, true);
     assert.equal(result.details?.delivered, true);
     assert.equal(result.details?.replyTo, askId);
-    assert.match(result.content[0]?.text ?? "", /Reply sent to planner \(inferred from pending ask\)/);
+    assert.match(result.content[0]?.text ?? "", /Reply routed to planner \(inferred from pending ask\); awaiting receiver approval/);
 
     const reply = await replyReceived;
     assert.equal(reply.message.content.text, "Ship it.");
@@ -3207,7 +3352,7 @@ test("confirmSend still gates an inferred reply; cancellation preserves the pend
       ui: {
         confirm: async (title: string, text: string) => {
           confirmCalls.push([title, text]);
-          return false;
+          return title.startsWith("Cross-agent message from");
         },
       },
     });
@@ -3228,7 +3373,9 @@ test("confirmSend still gates an inferred reply; cancellation preserves the pend
         message: "Yes, ready.",
       }, new AbortController().signal, undefined, harness.ctx);
 
-      assert.equal(confirmCalls.length, 1);
+      assert.equal(confirmCalls.length, 2);
+      assert.match(confirmCalls[0]?.[0] ?? "", /Cross-agent message from/);
+      assert.equal(confirmCalls[1]?.[0], "Send message");
       assert.equal(result.content[0]?.text, "Message cancelled by user");
       assert.equal(result.details?.delivered, undefined);
 
@@ -3316,7 +3463,7 @@ test("caller-supplied replyTo takes precedence over inference and skips the infe
     }, new AbortController().signal, undefined, harness.ctx);
 
     assert.equal(result.details?.replyTo, explicitReplyTo);
-    assert.equal(result.content[0]?.text, "Message sent to planner");
+    assert.equal(result.content[0]?.text, "Message routed to planner; awaiting receiver approval");
     const reply = await replyReceived;
     assert.equal(reply.message.replyTo, explicitReplyTo);
 
@@ -3350,7 +3497,7 @@ test("multiple pending asks from the same sender leave a send unthreaded and pre
     }, new AbortController().signal, undefined, harness.ctx);
 
     assert.equal(result.details?.replyTo, undefined);
-    assert.equal(result.content[0]?.text, "Message sent to planner");
+    assert.equal(result.content[0]?.text, "Message routed to planner; awaiting receiver approval");
 
     const pending = await intercomTool.execute("pending-after-ambiguous", { action: "pending" }, new AbortController().signal, undefined, harness.ctx);
     assert.match(pending.content[0]?.text ?? "", /ambiguous-ask-1/);
@@ -3383,7 +3530,7 @@ test("an expired pending ask is not inferred; the send remains ordinary", { conc
       }, new AbortController().signal, undefined, harness.ctx);
 
       assert.equal(result.details?.replyTo, undefined);
-      assert.equal(result.content[0]?.text, "Message sent to planner");
+      assert.equal(result.content[0]?.text, "Message routed to planner; awaiting receiver approval");
     } finally {
       await harness.emitLifecycle("session_shutdown");
       await cleanup();
