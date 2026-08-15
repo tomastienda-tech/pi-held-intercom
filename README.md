@@ -189,9 +189,11 @@ The custom-message details also record:
 
 ```json
 {
-  "source": "held-intercom-peer",
-  "authority": "peer-only",
-  "directUserAuthority": false
+  "provenance": {
+    "source": "held-intercom-peer",
+    "authority": "peer-only",
+    "directUserAuthority": false
+  }
 }
 ```
 
