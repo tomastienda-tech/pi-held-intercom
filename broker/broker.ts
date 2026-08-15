@@ -143,7 +143,7 @@ class IntercomBroker {
       }
       writeFileSync(PID_PATH, String(process.pid), { mode: INTERCOM_RUNTIME_FILE_MODE });
       restrictIntercomRuntimeFile(PID_PATH);
-      console.log(`Intercom broker started (pid: ${process.pid})`);
+      console.log(`Held Intercom broker started (pid: ${process.pid})`);
     };
 
     if (typeof LISTEN_TARGET === "string") {

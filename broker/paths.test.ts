@@ -34,30 +34,30 @@ test("getAgentDirPath resolves relative PI_CODING_AGENT_DIR values from the call
   );
 });
 
-test("getIntercomDirPath points at the intercom runtime directory under the agent dir", () => {
-  assert.equal(getIntercomDirPath("/tmp/pi-agent"), join("/tmp/pi-agent", "intercom"));
+test("getIntercomDirPath points at the held-intercom runtime directory under the agent dir", () => {
+  assert.equal(getIntercomDirPath("/tmp/pi-agent"), join("/tmp/pi-agent", "held-intercom"));
 });
 
 test("getBrokerSocketPath uses named pipe on Windows", () => {
   const pipePath = getBrokerSocketPath("win32", "C:/Users/rcroh/.pi/agent");
-  assert.match(pipePath, /^\\\\\.\\pipe\\pi-intercom-/);
+  assert.match(pipePath, /^\\\\\.\\pipe\\pi-held-intercom-/);
   assert.doesNotMatch(pipePath, /broker\.sock$/);
 });
 
 test("getBrokerSocketPath uses broker.sock under PI_CODING_AGENT_DIR on non-Windows", () => {
   const socketPath = getBrokerSocketPath("linux", "/tmp/pi-agent");
-  assert.equal(socketPath, join("/tmp/pi-agent", "intercom", "broker.sock"));
+  assert.equal(socketPath, join("/tmp/pi-agent", "held-intercom", "broker.sock"));
 });
 
 test("Windows TCP transport is opt-in", () => {
   assert.equal(shouldUseWindowsTcpTransport("win32", {}), false);
-  assert.equal(shouldUseWindowsTcpTransport("win32", { PI_INTERCOM_TRANSPORT: "tcp" }), true);
-  assert.equal(shouldUseWindowsTcpTransport("win32", { PI_INTERCOM_TCP: "1" }), true);
-  assert.equal(shouldUseWindowsTcpTransport("linux", { PI_INTERCOM_TRANSPORT: "tcp" }), false);
+  assert.equal(shouldUseWindowsTcpTransport("win32", { PI_HELD_INTERCOM_TRANSPORT: "tcp" }), true);
+  assert.equal(shouldUseWindowsTcpTransport("win32", { PI_HELD_INTERCOM_TCP: "1" }), true);
+  assert.equal(shouldUseWindowsTcpTransport("linux", { PI_HELD_INTERCOM_TRANSPORT: "tcp" }), false);
 });
 
 test("getBrokerListenTarget uses dynamic localhost TCP only when opted in on Windows", () => {
-  assert.deepEqual(getBrokerListenTarget("win32", { PI_INTERCOM_TRANSPORT: "tcp" }), {
+  assert.deepEqual(getBrokerListenTarget("win32", { PI_HELD_INTERCOM_TRANSPORT: "tcp" }), {
     transport: "tcp",
     host: INTERCOM_TCP_HOST,
     port: 0,
@@ -77,7 +77,7 @@ test("getBrokerConnectTarget reads opt-in Windows TCP endpoint from intercom sta
       port: 41234,
       stateId: "state-1",
     }));
-    assert.deepEqual(getBrokerConnectTarget("win32", { PI_INTERCOM_TRANSPORT: "tcp" }, intercomDir), {
+    assert.deepEqual(getBrokerConnectTarget("win32", { PI_HELD_INTERCOM_TRANSPORT: "tcp" }, intercomDir), {
       transport: "tcp",
       host: "127.0.0.1",
       port: 41234,
@@ -101,7 +101,7 @@ test("getBrokerConnectTarget rejects non-local TCP endpoint hosts", () => {
       stateId: "state-1",
     }));
     assert.throws(
-      () => getBrokerConnectTarget("win32", { PI_INTERCOM_TRANSPORT: "tcp" }, intercomDir),
+      () => getBrokerConnectTarget("win32", { PI_HELD_INTERCOM_TRANSPORT: "tcp" }, intercomDir),
       /Invalid intercom TCP endpoint/,
     );
   } finally {

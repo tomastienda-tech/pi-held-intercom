@@ -30,6 +30,12 @@ const message: Message = {
   },
 };
 
+test("approved peer messages retain visible provenance in the transcript", () => {
+  const component = new InlineMessageComponent(from, { ...message, approvedAt: 123 }, theme as any);
+
+  assert.match(component.render(120).join("\n"), /\[approved peer\]/);
+});
+
 test("inline intercom messages render at the available terminal width", () => {
   const component = new InlineMessageComponent(from, message, theme as any);
 

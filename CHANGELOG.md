@@ -1,14 +1,23 @@
 # Changelog
 
-All notable changes to the `pi-intercom` extension will be documented in this file.
+All notable changes to `pi-held-intercom` are documented here. Entries from `0.10.1` and earlier are the preserved upstream `pi-intercom` history.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-08-15
+
 ### Added
-- Added tmux pane IDs to the roster. Thanks to [@odfalik](https://github.com/odfalik) for issue #102 and PR #101.
+- Added a fail-closed receiver approval queue with explicit approve, reject, expire, cancel, and supersede outcomes.
+- Added `ListAgents` (`list_agents`) and `SendMessage` (`send_message`) tools for direct cross-session coordination.
+- Added `/intercom-inbox` and a pending-approval widget in the receiving TUI.
+- Added peer-only provenance and a model-visible authority boundary to every approved broker message.
+- Added sender receipt notifications for held, approved, rejected, and expired messages.
 
 ### Changed
-- Clarified that agents should re-list stale intercom session IDs and skip self-targets.
+- Renamed the package, runtime directory, protocol marker, skill, and environment variables for an isolated clean fork.
+- Changed blocking asks so receiver rejection or expiration fails the waiter promptly.
+- Changed non-TUI inbound behavior to hold and expire without injection.
+- Updated the inherited tmux roster support and stale-session guidance from upstream commits after `0.10.1`.
 
 ## [0.10.1] - 2026-08-12
 

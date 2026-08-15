@@ -37,6 +37,7 @@ export interface Message {
   brokerReceivedAt?: number;
   brokerDeliveredAt?: number;
   receiverReceivedAt?: number;
+  approvedAt?: number;
   injectedAt?: number;
   supersedes?: string;
   retryOf?: string;
@@ -55,7 +56,18 @@ export interface Attachment {
   language?: string;
 }
 
-export type MessageReceiptStatus = "receiver_received" | "queued" | "injected" | "acknowledged" | "expired" | "cancelled" | "superseded" | "cancellation_requested";
+export type MessageReceiptStatus =
+  | "receiver_received"
+  | "queued"
+  | "held_for_approval"
+  | "approved"
+  | "rejected"
+  | "injected"
+  | "acknowledged"
+  | "expired"
+  | "cancelled"
+  | "superseded"
+  | "cancellation_requested";
 
 export interface MessageReceipt {
   messageId: string;

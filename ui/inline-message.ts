@@ -42,7 +42,8 @@ export class InlineMessageComponent implements Component {
     }
     const bodyWidth = Math.max(1, width - 2);
 
-    const header = ` From: ${senderName} (${this.from.cwd}) `;
+    const approvalLabel = this.message.approvedAt ? " [approved peer]" : "";
+    const header = ` From: ${senderName} (${this.from.cwd})${approvalLabel} `;
     const headerText = truncateToWidth(this.collapsed ? `${header} Ctrl+O expands ` : header, bodyWidth, "");
     const headerPadding = Math.max(0, bodyWidth - visibleWidth(headerText));
     lines.push(

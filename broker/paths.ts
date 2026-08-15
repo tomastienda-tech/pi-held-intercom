@@ -5,7 +5,7 @@ import { homedir } from "os";
 export const INTERCOM_DIR_MODE = 0o700;
 export const INTERCOM_RUNTIME_FILE_MODE = 0o600;
 export const INTERCOM_TCP_HOST = "127.0.0.1";
-export const INTERCOM_PROTOCOL_NAME = "pi-intercom";
+export const INTERCOM_PROTOCOL_NAME = "pi-held-intercom";
 export const INTERCOM_PROTOCOL_VERSION = 1;
 
 export interface BrokerTcpEndpoint {
@@ -38,7 +38,7 @@ export function getAgentDirPath(
 }
 
 export function getIntercomDirPath(agentDir: string = getAgentDirPath()): string {
-  return join(agentDir, "intercom");
+  return join(agentDir, "held-intercom");
 }
 
 export function shouldUseWindowsTcpTransport(
@@ -49,13 +49,13 @@ export function shouldUseWindowsTcpTransport(
     return false;
   }
 
-  const transport = env.PI_INTERCOM_TRANSPORT?.trim().toLowerCase();
+  const transport = env.PI_HELD_INTERCOM_TRANSPORT?.trim().toLowerCase();
   if (transport === "tcp") {
     return true;
   }
 
-  const legacyOptIn = env.PI_INTERCOM_TCP?.trim().toLowerCase();
-  return legacyOptIn === "1" || legacyOptIn === "true";
+  const tcpOptIn = env.PI_HELD_INTERCOM_TCP?.trim().toLowerCase();
+  return tcpOptIn === "1" || tcpOptIn === "true";
 }
 
 export function getBrokerPortFilePath(intercomDir: string = getIntercomDirPath()): string {
@@ -67,7 +67,7 @@ export function getBrokerSocketPath(
   agentDir: string = getAgentDirPath(),
 ): string {
   if (platform === "win32") {
-    return `\\\\.\\pipe\\pi-intercom-${sanitizePipeSegment(agentDir)}`;
+    return `\\\\.\\pipe\\pi-held-intercom-${sanitizePipeSegment(agentDir)}`;
   }
 
   return join(getIntercomDirPath(agentDir), "broker.sock");

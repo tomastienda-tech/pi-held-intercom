@@ -15,6 +15,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isMessageReceiptStatus(value: unknown): value is MessageReceiptStatus {
   return value === "receiver_received"
     || value === "queued"
+    || value === "held_for_approval"
+    || value === "approved"
+    || value === "rejected"
     || value === "injected"
     || value === "acknowledged"
     || value === "expired"
@@ -78,7 +81,7 @@ export function isMessage(value: unknown): value is Message {
     return false;
   }
 
-  for (const key of ["senderSequence", "brokerReceivedAt", "brokerDeliveredAt", "receiverReceivedAt", "injectedAt"] as const) {
+  for (const key of ["senderSequence", "brokerReceivedAt", "brokerDeliveredAt", "receiverReceivedAt", "approvedAt", "injectedAt"] as const) {
     if (value[key] !== undefined && typeof value[key] !== "number") {
       return false;
     }
